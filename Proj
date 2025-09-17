@@ -1,0 +1,201 @@
+import os
+import shutil
+from pathlib import Path
+from sklearn.model_selection import train_test_split
+from PIL import Image
+
+BASE_DIR = Path("data")
+RAW_DIR = BASE_DIR / "raw"
+PROC_DIR = BASE_DIR / "processed"
+
+IMG_SIZE = (224, 224)
+
+def preprocess_dataset(dataset_name, classes, val_size=0.2, test_size=0.1):
+    raw_path = RAW_DIR / dataset_name
+    proc_path = PROC_DIR / dataset_name
+
+    if proc_path.exists():
+        shutil.rmtree(proc_path)
+    proc_path.mkdir(parents=True, exist_ok=True)
+
+    for cls in classes:
+        img_paths = list((raw_path / cls).glob("*.*"))
+        train_val, test = train_test_split(img_paths, test_size=test_size, random_state=42)
+        train, val = train_test_split(train_val, test_size=val_size, random_state=42)
+
+        for split, split_paths in zip(["train", "val", "test"], [train, val, test]):
+            split_dir = proc_path / split / cls
+            split_dir.mkdir(parents=True, exist_ok=True)
+
+            for img_path in split_paths:
+                try:
+                    img = Image.open(img_path).convert("RGB")
+                    img = img.resize(IMG_SIZE)
+                    img.save(split_dir / img_path.name)
+                except Exception as e:
+                    print(f"[WARN] Skipping {img_path}: {e}")
+
+if __name__ == "__main__":
+    print("[INFO] Starting preprocessing...")
+    preprocess_dataset("brain", ["healthy", "tumor"])
+    preprocess_dataset("chest", ["NORMAL", "PNEUMONIA"])
+    preprocess_dataset("skin", ["benign", "malignant"])
+    print("[INFO] Preprocessing complete.")
+
+
+
+
+
+import tensorflow as tf
+
+def get_data_generators(data_dir, img_size=(224, 224), batch_size=16):
+    train_ds = tf.keras.utils.image_dataset_from_directory(
+        data_dir + "/train",
+        image_size=img_size,
+        batch_size=batch_size
+    )
+    val_ds = tf.keras.utils.image_dataset_from_directory(
+        data_dir + "/val",
+        image_size=img_size,
+        batch_size=batch_size
+    )
+    test_ds = tf.keras.utils.image_dataset_from_directory(
+        data_dir + "/test",
+        image_size=img_size,
+        batch_size=batch_size
+    )
+    return train_ds, val_ds, test_ds
+
+
+
+
+import tensorflow as tf
+from utils import get_data_generators
+
+train_ds, val_ds, test_ds = get_data_generators("data/processed/brain")
+
+base_model = tf.keras.applications.MobileNetV2(
+    input_shape=(224,224,3), include_top=False, weights="imagenet"
+)
+base_model.trainable = False
+
+model = tf.keras.Sequential([
+    base_model,
+    tf.keras.layers.GlobalAveragePooling2D(),
+    tf.keras.layers.Dense(128, activation="relu"),
+    tf.keras.layers.Dropout(0.3),
+    tf.keras.layers.Dense(2, activation="softmax")
+])
+
+model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+history = model.fit(train_ds, validation_data=val_ds, epochs=8)
+
+loss, acc = model.evaluate(test_ds)
+print(f"[Brain] Test Accuracy: {acc:.2f}")
+
+model.save("models/brain_model.h5")
+
+
+
+import tensorflow as tf
+from utils import get_data_generators
+
+train_ds, val_ds, test_ds = get_data_generators("data/processed/chest")
+
+base_model = tf.keras.applications.EfficientNetB0(
+    input_shape=(224,224,3), include_top=False, weights="imagenet"
+)
+base_model.trainable = False
+
+model = tf.keras.Sequential([
+    base_model,
+    tf.keras.layers.GlobalAveragePooling2D(),
+    tf.keras.layers.Dense(128, activation="relu"),
+    tf.keras.layers.Dropout(0.3),
+    tf.keras.layers.Dense(2, activation="softmax")
+])
+
+model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+history = model.fit(train_ds, validation_data=val_ds, epochs=8)
+
+loss, acc = model.evaluate(test_ds)
+print(f"[Chest] Test Accuracy: {acc:.2f}")
+
+model.save("models/chest_model.h5")
+
+
+
+
+import tensorflow as tf
+from utils import get_data_generators
+
+train_ds, val_ds, test_ds = get_data_generators("data/processed/skin")
+
+base_model = tf.keras.applications.DenseNet121(
+    input_shape=(224,224,3), include_top=False, weights="imagenet"
+)
+base_model.trainable = False
+
+model = tf.keras.Sequential([
+    base_model,
+    tf.keras.layers.GlobalAveragePooling2D(),
+    tf.keras.layers.Dense(128, activation="relu"),
+    tf.keras.layers.Dropout(0.3),
+    tf.keras.layers.Dense(2, activation="softmax")
+])
+
+model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+history = model.fit(train_ds, validation_data=val_ds, epochs=8)
+
+loss, acc = model.evaluate(test_ds)
+print(f"[Skin] Test Accuracy: {acc:.2f}")
+
+model.save("models/skin_model.h5")
+
+
+
+
+
+import tensorflow as tf
+
+brain_model = tf.keras.models.load_model("models/brain_model.h5")
+chest_model = tf.keras.models.load_model("models/chest_model.h5")
+skin_model = tf.keras.models.load_model("models/skin_model.h5")
+
+models = {
+    "brain": (brain_model, ["healthy", "tumor"]),
+    "chest": (chest_model, ["NORMAL", "PNEUMONIA"]),
+    "skin": (skin_model, ["benign", "malignant"]),
+}
+
+def get_model(dataset_name):
+    return models[dataset_name]
+
+
+
+import streamlit as st
+from PIL import Image
+import numpy as np
+import tensorflow as tf
+from src.pipeline import get_model
+
+st.title("🧠 Multimodal Multi-disease Classification")
+
+dataset_choice = st.selectbox("Choose dataset:", ["brain", "chest", "skin"])
+uploaded_file = st.file_uploader("Upload an image", type=["jpg","png","jpeg"])
+
+if uploaded_file:
+    img = Image.open(uploaded_file).convert("RGB")
+    st.image(img, caption="Uploaded Image", use_column_width=True)
+
+    model, class_names = get_model(dataset_choice)
+    img_resized = img.resize((224,224))
+    img_array = np.expand_dims(np.array(img_resized)/255.0, axis=0)
+
+    preds = model.predict(img_array)
+    idx = np.argmax(preds)
+    conf = float(np.max(preds))
+
+    st.success(f"Prediction: **{class_names[idx]}** with confidence {conf:.2f}")
+
+
